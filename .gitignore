@@ -5,3 +5,5 @@ native/systemaudio
 *.log
 .DS_Store
 cue-data.json
+key.txt
+test_key.js

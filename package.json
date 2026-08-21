@@ -6,7 +6,7 @@
   "author": "cue",
   "main": "main.js",
   "scripts": {
-    "start": "electron .",
+    "start": "npx electron --disable-gpu .",
     "pack": "electron-builder --dir",
     "dist": "electron-builder --mac zip"
   },
@@ -44,8 +44,11 @@
     "screencapturekit",
     "macos"
   ],
+  "allowScripts": {
+    "electron": true
+  },
   "devDependencies": {
-    "electron": "33.2.1",
+    "electron": "^43.3.0",
     "electron-builder": "^24.13.3"
   },
   "dependencies": {

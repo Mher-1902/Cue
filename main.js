@@ -1,5 +1,9 @@
 const { app, BrowserWindow, ipcMain, globalShortcut, screen, session, desktopCapturer, shell } = require('electron');
 const path = require('path');
+
+// Disable hardware acceleration to avoid GPU issues on macOS
+app.disableHardwareAcceleration();
+
 const store = require('./src/store');
 const { captureScreenshot } = require('./src/screen');
 const { createSTT } = require('./src/stt');

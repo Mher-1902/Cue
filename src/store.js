@@ -12,7 +12,7 @@ const DEFAULTS = {
   models: {
     openai: { fast: 'gpt-4o-mini', smart: 'gpt-4o' },
     anthropic: { fast: 'claude-3-5-haiku-latest', smart: 'claude-3-5-sonnet-latest' },
-    gemini: { fast: 'gemini-1.5-flash', smart: 'gemini-1.5-pro' }
+    gemini: { fast: 'gemini-3.6-flash-lite', smart: 'gemini-3.6-flash' }
   }
 };
 

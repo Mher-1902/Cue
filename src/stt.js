@@ -1,54 +1,35 @@
-// Speech-to-text factory. Decoupled from the LLM provider because Anthropic has
-// no audio API — we transcribe with whatever audio-capable key is available, and
-// fall back across providers. Returns { text, provider } or { text:'', error }.
+const { execFile } = require('node:child_process');
+const { access, constants, mkdtemp, readFile, rm } = require('node:fs/promises');
+const { homedir, tmpdir } = require('node:os');
+const { join } = require('node:path');
+const { findExecutable } = require('./local-tools');
 const { pcmToWav } = require('./wav');
 
-async function transcribeOpenAI(apiKey, wav, model) {
-  const OpenAI = require('openai');
-  const toFile = OpenAI.toFile || require('openai/uploads').toFile;
-  const client = new OpenAI({ apiKey });
-  const file = await toFile(wav, 'audio.wav', { type: 'audio/wav' });
-  const res = await client.audio.transcriptions.create({ file, model: model || 'whisper-1' });
-  return (res.text || '').trim();
+const MODEL_PATH = process.env.CUE_WHISPER_MODEL || join(homedir(), '.cache', 'whisper.cpp', 'ggml-base.bin');
+
+async function transcribe(pcm) {
+  const binary = findExecutable('whisper-cli');
+  if (!binary) throw new Error('Install whisper.cpp to transcribe audio locally.');
+  try { await access(MODEL_PATH, constants.R_OK); }
+  catch { throw new Error(`The local speech model is missing from ${MODEL_PATH}.`); }
+
+  // Keep the GPU available for Ollama. Stream WAV through stdin without saving audio files.
+  const directory = await mkdtemp(join(tmpdir(), 'cue-speech-'));
+  const output = join(directory, 'transcript');
+  const args = ['-m', MODEL_PATH, '-f', '-', '-otxt', '-of', output, '-l', 'auto', '-np', '-ng', '-t', '2'];
+  try {
+    await new Promise((resolve, reject) => {
+      const child = execFile(binary, args, { timeout: 30000 }, (error) => {
+        if (error) reject(new Error('Local transcription failed.', { cause: error }));
+        else resolve();
+      });
+      child.stdin.on('error', () => {}); // execFile reports child failures through its callback.
+      child.stdin.end(pcmToWav(pcm));
+    });
+    return (await readFile(`${output}.txt`, 'utf8')).trim();
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 }
 
-async function transcribeGemini(apiKey, wav) {
-  const { GoogleGenAI } = require('@google/genai');
-  const ai = new GoogleGenAI({ apiKey });
-  const res = await ai.models.generateContent({
-    model: 'gemini-3.6-flash',
-    contents: [{ role: 'user', parts: [
-      { text: 'Transcribe this audio verbatim. Return only the spoken words with no commentary. If there is no clear speech, return an empty response.' },
-      { inlineData: { mimeType: 'audio/wav', data: wav.toString('base64') } }
-    ] }]
-  });
-  return ((res && res.text) || '').trim();
-}
-
-function createSTT(settings) {
-  const keys = settings.apiKeys || {};
-  const chain = [];
-  if (keys.openai) chain.push({ p: 'openai', fn: (wav) => transcribeOpenAI(keys.openai, wav, settings.sttModel) });
-  if (keys.gemini) chain.push({ p: 'gemini', fn: (wav) => transcribeGemini(keys.gemini, wav) });
-
-  return {
-    available: chain.length > 0,
-    providers: chain.map((c) => c.p),
-    async transcribe(pcm) {
-      if (!chain.length || !pcm || pcm.length < 3200) return { text: '' };
-      const wav = pcmToWav(pcm, 16000, 1);
-      let lastErr = null;
-      for (const c of chain) {
-        try {
-          const text = await c.fn(wav);
-          return { text, provider: c.p };
-        } catch (e) {
-          lastErr = { status: e && e.status, code: e && e.code, message: (e && e.message) || String(e), provider: c.p };
-        }
-      }
-      return { text: '', error: lastErr };
-    }
-  };
-}
-
-module.exports = { createSTT };
+module.exports = { transcribe };

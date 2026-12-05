@@ -1,3 +1,4 @@
+
 const { app, BrowserWindow, ipcMain, globalShortcut, screen, session, desktopCapturer, shell } = require('electron');
 const path = require('path');
 
@@ -6,8 +7,8 @@ app.disableHardwareAcceleration();
 
 const store = require('./src/store');
 const { captureScreenshot } = require('./src/screen');
-const { createSTT } = require('./src/stt');
-const { createLLM } = require('./src/llm');
+const { transcribe } = require('./src/stt');
+const { createLLM, stopOllama } = require('./src/llm');
 const { MODES } = require('./src/prompts');
 const { rms16 } = require('./src/wav');
 
@@ -15,7 +16,7 @@ let win = null;
 
 // -------- capture / transcript state --------
 const state = { capturing: false, busy: false, transcribing: { you: false, them: false } };
-let sttDisabled = false; // set when the key can't reach any speech model (stops retry spam)
+let sttErrorReported = false;
 const buffers = { you: [], them: [] };
 const transcript = []; // { channel, text, ts }
 const FLUSH_MS = 3500;
@@ -38,7 +39,6 @@ function createWindow() {
     transparent: true,
     hasShadow: false,
     resizable: true,
-    skipTaskbar: true,
     alwaysOnTop: true,
     fullscreenable: false,
     webPreferences: {
@@ -52,7 +52,7 @@ function createWindow() {
   // Invisibility + overlay behavior. Set CUE_NO_PROTECT=1 to disable for debugging.
   win.setContentProtection(!process.env.CUE_NO_PROTECT);            // excluded from screen capture (best-effort)
   win.setAlwaysOnTop(true, 'screen-saver', 1);
-  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
   if (typeof win.setHiddenInMissionControl === 'function') win.setHiddenInMissionControl(true);
 
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
@@ -73,38 +73,20 @@ async function flushChannel(channel) {
 
   state.transcribing[channel] = true;
   try {
-    const settings = store.getSettings();
-    const stt = createSTT(settings);
-    if (!stt.available) {
-      if (!sttDisabled) { sttDisabled = true; send('status', { message: 'No transcription key set. Add an OpenAI (Whisper) or Gemini key in Settings to enable listening. Screen/LeetCode features work without it.' }); }
-      return;
-    }
-    const res = await stt.transcribe(pcm);
-    if (res.error) {
-      handleSttError(res.error, settings);
-      return;
-    }
-    if (res.text && res.text.trim()) {
-      const turn = { channel, text: res.text.trim(), ts: Date.now() };
+    const text = await transcribe(pcm);
+    sttErrorReported = false;
+    if (state.capturing && text) {
+      const turn = { channel, text, ts: Date.now() };
       transcript.push(turn);
       send('transcript', turn);
     }
-  } catch (e) {
-    console.log('[stt] error', e && e.message);
+  } catch (error) {
+    if (!sttErrorReported) {
+      sttErrorReported = true;
+      send('status', { message: error.message });
+    }
   } finally {
     state.transcribing[channel] = false;
-  }
-}
-
-function handleSttError(err, settings) {
-  console.log('[stt] error', err.provider, err.status, err.code, err.message);
-  if (sttDisabled) return;
-  const noAccess = err.status === 403 || err.status === 401 || err.code === 'model_not_found';
-  sttDisabled = true; // stop hammering the API every few seconds
-  if (noAccess) {
-    send('status', { message: 'Transcription off: your ' + err.provider + ' key has no access to a speech-to-text model (403). Screen + LeetCode still work. To enable listening: give the key Whisper/transcription access, or add a Gemini key in Settings and reopen.' });
-  } else {
-    send('status', { message: 'Transcription error (' + err.provider + '): ' + err.message });
   }
 }
 
@@ -121,6 +103,7 @@ function stopFlushLoop() { if (flushTimer) { clearInterval(flushTimer); flushTim
 function setCapturing(active) {
   state.capturing = active;
   if (active) {
+    sttErrorReported = false;
     startFlushLoop();
   } else {
     stopFlushLoop();
@@ -142,15 +125,20 @@ async function runFeature(mode, userText) {
     const userBubble = def.userBubble !== null ? def.userBubble : (mode === 'ask' ? userText : null);
     send('llm:start', { userBubble, small: !!def.small });
 
-    if (!llm.ready) {
-      send('llm:error', { message: 'Add your ' + settings.provider + ' API key in Settings (gear icon) to start. Model: ' + (llm.model || 'unset') + '.' });
-      return;
-    }
-
     let imageDataUrl = null;
     if (def.needsScreen) {
-      try { imageDataUrl = await captureScreenshot(); }
-      catch (e) { send('status', { message: 'Screen capture needs permission — grant Screen Recording to cue in System Settings.' }); }
+      if (await llm.supportsImages()) {
+        try { imageDataUrl = await captureScreenshot(); } catch { /* report unavailable capture below */ }
+        if (!imageDataUrl) {
+          const message = 'Screen capture is unavailable. Check Screen & System Audio Recording in System Settings.';
+          if (mode === 'leetcode') throw new Error(message);
+          send('status', { message });
+        }
+      } else {
+        const message = 'Choose a local model with vision in Settings to use screen context.';
+        if (mode === 'leetcode') throw new Error(message);
+        send('status', { message });
+      }
     }
 
     const built = def.build({ transcript, userText: userText || '' });
@@ -170,7 +158,7 @@ async function runFeature(mode, userText) {
 
 // -------- IPC --------
 ipcMain.handle('settings:get', () => store.getSettings());
-ipcMain.handle('settings:set', (_e, patch) => { sttDisabled = false; return store.setSettings(patch); });
+ipcMain.handle('settings:set', (_e, patch) => store.setSettings(patch));
 ipcMain.handle('capture:toggle', () => setCapturing(!state.capturing));
 ipcMain.handle('capture:state', () => ({ active: state.capturing }));
 ipcMain.on('ask', (_e, payload) => runFeature(payload.mode, payload.text));
@@ -189,7 +177,7 @@ function registerShortcuts() {
 
 // -------- lifecycle --------
 app.whenReady().then(() => {
-  if (app.dock) app.dock.hide();
+  if (process.platform === 'darwin') app.setActivationPolicy('regular');
 
   const allowMedia = (permission) => permission === 'media' || permission === 'microphone' || permission === 'audioCapture' || permission === 'display-capture';
   session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(allowMedia(permission)));
@@ -207,8 +195,16 @@ app.whenReady().then(() => {
   createWindow();
   registerShortcuts();
 
-  app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+  app.on('activate', () => {
+    if (!win || win.isDestroyed()) {
+      createWindow();
+      return;
+    }
+    if (win.isMinimized()) win.restore();
+    win.show();
+    send('window:reopen');
+  });
 });
 
-app.on('will-quit', () => { globalShortcut.unregisterAll(); });
+app.on('will-quit', () => { globalShortcut.unregisterAll(); stopOllama(); });
 app.on('window-all-closed', () => app.quit());

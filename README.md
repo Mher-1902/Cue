@@ -1,184 +1,93 @@
-<div align="center">
+<img src="assets/cue-icon.png" width="96" alt="Cue app icon">
 
-# cue
+# Cue
 
-**An open-source AI copilot that floats over your screen — sees what you see, hears your meetings, and stays hidden from screen shares.**
+Cue is a macOS desktop assistant for asking about your screen, taking meeting notes, and working through code. It runs Gemma 4 through Ollama and transcribes audio with whisper.cpp on your Mac.
 
-A free, self-hosted alternative to Cluely. Bring your own AI key (OpenAI · Anthropic · Google Gemini).
+## Get started
 
-<img src="docs/tutorial.png" width="620" alt="cue first-run tutorial" />
+The default model needs about **16 GB of disk space**. This baseline was tested on an Apple M5 with **24 GiB of unified memory**. Building the app requires macOS and Node.js 22.12 or newer.
 
-</div>
+1. Install [Ollama](https://ollama.com/download) and open it. If you installed the CLI only, run `ollama serve` in a separate terminal.
+2. Download the default model.
 
----
+   ```sh
+   ollama pull gemma4:26b-nvfp4
+   ```
 
-> [!IMPORTANT]
-> **Please read this first.** cue tries to stay out of screen recordings/shares, but this is **best-effort, not guaranteed** — on macOS 15.4+ Apple can let modern capture tools see it anyway, and a phone camera always can. Using a hidden assistant during a **proctored exam, job interview, or recorded meeting** may break that platform's rules and, in some places, consent laws. cue is built for legitimate uses — your own notes, studying, accessibility, and practice. **You are responsible for how you use it.**
->
-> On Zoom specifically, whether cue is hidden depends on one setting — **Settings → Share Screen → Screen capture mode → "Advanced capture with window filtering."**
->
-> <img src="docs/zoom-capture-mode.png" width="560" alt="Zoom Settings → Share Screen → Screen capture mode set to Advanced capture with window filtering" />
+3. If you want microphone and meeting transcription, install whisper.cpp and download its multilingual speech model.
 
----
+   ```sh
+   brew install whisper-cpp
+   mkdir -p ~/.cache/whisper.cpp
+   curl -fL https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin \
+     -o ~/.cache/whisper.cpp/ggml-base.bin
+   ```
 
-## What it does
+4. Clone and build Cue.
 
-cue floats a small glass panel on top of everything. It takes **three separate inputs** — your **screen**, your **microphone**, and your **meeting audio** (what the other person says) — and uses an AI model to help you in real time.
+   ```sh
+   git clone https://github.com/Mher-1902/Cue.git
+   cd Cue
+   npm ci
+   npm run pack
+   ```
 
-| Feature | How to trigger | What it uses |
-|---|---|---|
-| **Assist** | `⌘` `↵` or the *Assist* button | your screen + recent conversation |
-| **What should I say?** | button | meeting audio + your mic |
-| **Follow-up questions** | button | the whole conversation |
-| **Recap** | button | the whole conversation |
-| **Ask anything** | type + `↵` | your screen + conversation |
-| **Solve a coding problem** | `⌘` `H` | your screen only |
-| **Smart** toggle | pill in the box | switches to a smarter (slower) model |
+On Apple silicon, the build creates `dist/mac-arm64/Cue.app`. Move it to Applications, Documents, or your Desktop and open it from Finder. Its Dock icon shows when Cue is running and expands the panel when clicked. For development, run `npm start` from the repository. Run `npm run dist` to also create a ZIP of the app.
 
-It's a copilot for **live meetings** ("what do I say to that?") and **coding problems** (screenshot → full solution), and it's designed to be **invisible in screen shares** so it stays your private assistant.
+## Grant macOS access
 
----
+- **Ask and Assist** use a screenshot when the selected model supports vision. Enable Cue in **System Settings → Privacy & Security → Screen & System Audio Recording**.
+- **Listen** uses your microphone and the Mac’s system audio. Allow Cue’s prompts for **Microphone** and **System Audio Recording** when they appear.
+- Choose **Quit & Reopen** when macOS asks. If capture fails after replacing an ad-hoc signed build, remove the old Cue entry from Screen & System Audio Recording and add the current `Cue.app`. Start listening again to refresh any audio prompts.
 
-## Install
+When launching from an editor or terminal, check the app name macOS shows in the permission prompt. The packaged build uses the Cue app entry.
 
-There are two ways to install cue. **If you're not a developer, use Option A.**
+## Use Cue
 
-### Option A — Download the app (easiest)
+| Action | Shortcut or control | Inputs |
+| --- | --- | --- |
+| Ask about the screen or conversation | Type a question and press `Return` | Screenshot and recent transcript |
+| Assist | `⌘ Return` or **Assist** | Screenshot and recent transcript |
+| Work through a coding problem | `⌘ H` | Screenshot |
+| Start or stop listening | Square button in the top bar | Microphone and system audio |
+| Draft a reply, suggest follow-ups, or recap | Action buttons below the response | Transcript |
+| Collapse or reopen | **Hide** or the Cue Dock icon | |
+| Quit | `⌘ ⇧ X` | |
 
-1. Go to the [**Releases**](../../releases) page and download **`cue-mac.zip`**.
-2. Double-click the zip to unzip it. You'll get **`cue.app`**.
-3. Drag **`cue.app`** into your **Applications** folder.
-4. **First open (important):** because cue is a free app without a paid Apple certificate, macOS will refuse to open it normally the first time. Do this once:
-   - **Right-click** `cue.app` → **Open** → click **Open** in the dialog.
-   - If macOS instead says **"cue is damaged and can't be opened,"** open the **Terminal** app and paste this line, then press Return:
-     ```bash
-     xattr -cr /Applications/cue.app
-     ```
-     Then double-click cue.app again. (This just tells macOS "yes, I trust this app I downloaded." It's safe.)
+Turn on **Smart** for harder questions. It gives the model more output room and enables reasoning on supported models. To switch models, open **Settings** from the panel or press `⌘ ,`, then enter a tag from `ollama list`. Screenshot features require vision support.
 
-After that, cue opens normally forever.
+## How it works
 
-### Option B — Run from source (developers)
-
-You need [Node.js](https://nodejs.org) 18+ installed. No Xcode required.
-
-```bash
-git clone https://github.com/Blueturboguy07/cue.git
-cd cue
-npm install
-npm start
+```mermaid
+flowchart LR
+    Screen[Screen] -->|On-demand screenshot| Context[Prompt context]
+    Mic[Microphone] --> Speech[whisper.cpp]
+    Audio[System audio] --> Speech
+    Speech -->|Local transcript| Context
+    Question[Question or action] --> Context
+    Context --> Ollama[Ollama at 127.0.0.1:11434]
+    Ollama -->|Streamed answer| Panel[Cue panel]
 ```
 
-To build your own `cue.app`:
-```bash
-npm run pack      # creates dist/mac-arm64/cue.app
-```
-> Note: the packaged app is **ad-hoc signed** (no paid Apple certificate). macOS ties permission grants to the exact build, so **rebuilding resets the mic/screen permissions** — you'll grant them again. For everyday use, build once and keep it.
+Cue starts a local-only Ollama server when needed. Ollama handles model loading and GPU inference. Whisper.cpp transcribes the microphone and system-audio channels separately on the CPU so Ollama can use the GPU. Cue keeps the transcript in memory for the session, removes temporary transcription output after reading it, and stores app preferences in `cue-data.json` inside Electron’s app data folder.
 
----
+The overlay requests macOS content protection. Whether a recording or screen share includes the panel depends on the capture app and macOS version.
 
-## First launch — the 1-minute setup
+### Baseline performance
 
-When cue opens the first time, a **built-in tutorial** walks you through everything below. You can reopen it anytime by clicking the **cue logo** (top-left of the pill). Here's the same thing in writing.
+On a 24 GiB Apple M5 with Gemma already loaded in Ollama’s MLX backend, a 160-token text reply took about **4 seconds** and generated at **44 tokens per second**. The same length with a 1400 × 1200 screenshot took about **9 seconds**. These measurements used a 4K context and Smart off.
 
-### Step 1 — Grant two macOS permissions
+### Source layout
 
-cue can't help until macOS lets it see and hear. When you first use a feature, macOS will prompt you — click **Allow**. If a prompt doesn't appear, add cue manually:
+| Path | Role |
+| --- | --- |
+| [`main.js`](main.js) and [`preload.js`](preload.js) | Electron window, permissions, shortcuts, and IPC |
+| [`renderer/`](renderer/) | Overlay, controls, and audio capture |
+| [`src/llm.js`](src/llm.js) and [`src/prompts.js`](src/prompts.js) | Local Ollama requests and prompt assembly |
+| [`src/screen.js`](src/screen.js) and [`src/stt.js`](src/stt.js) | Screenshot capture and local transcription |
+| [`scripts/package-mac.mjs`](scripts/package-mac.mjs) | Apple silicon and Intel Mac bundles, app icon, and ZIP packaging |
 
-- **Microphone:** System Settings → **Privacy & Security** → **Microphone** → turn on **cue**.
-- **Screen Recording:** System Settings → **Privacy & Security** → **Screen Recording** → turn on **cue**. (This one grant covers both screenshots *and* meeting audio.) macOS may ask you to **quit & reopen** cue — let it.
+If the model is missing, verify the tag with `ollama list`. For silent transcription, check `whisper-cli`, the speech model file, and Cue’s audio permissions. To use a different local Whisper model when launching from a shell, set `CUE_WHISPER_MODEL` to its path.
 
-### Step 2 — Add your AI key (bring your own)
-
-cue uses **your own** API key, so it's free to run (you only pay your AI provider for what you use). Click the **`...`** button in the input box (or press `⌘` `,`) to open **Settings**, pick a provider, and paste your key:
-
-| Provider | Get a key | Notes |
-|---|---|---|
-| **OpenAI** | [platform.openai.com/api-keys](https://platform.openai.com/api-keys) | One key does everything — **but** for the *listening* features the key must have **Whisper / audio** access (a "restricted" project key that only allows chat will give a 403 on transcription). |
-| **Anthropic (Claude)** | [console.anthropic.com](https://console.anthropic.com) | Great for screen & coding help. Claude has no speech-to-text, so add an OpenAI or Gemini key too if you want the listening features. |
-| **Google Gemini** | [aistudio.google.com/apikey](https://aistudio.google.com/apikey) | One key does chat + transcription. |
-
-Your key is stored **only on your computer** (in `cue-data.json`) and is sent **only** to that provider. cue has no server and collects nothing.
-
-### Step 3 — The Zoom setting (only needed for Zoom)
-
-cue is hidden from most screen-share tools automatically — **Google Meet, Microsoft Teams, and QuickTime need nothing.** **Zoom** has a specific setting that decides whether it respects cue's "don't capture me" flag:
-
-> **Zoom → Settings → Share Screen → Advanced → Screen capture mode → choose "Advanced capture with window filtering."**
-
-<div align="center"><img src="docs/zoom-setting.png" width="560" alt="Zoom screen capture mode setting" /></div>
-
-**Why:** the *"...with window filtering"* modes tell Zoom to leave out windows that mark themselves as private — which is exactly what cue does. The **"Advanced capture without window filtering"** mode grabs the raw screen and **will show cue**, so avoid it.
-
----
-
-## How to use it
-
-- **`⌘` `↵` — Assist.** The do-the-smart-thing key. On a coding problem it solves it; in a conversation it tells you what to say. Works from anywhere.
-- **`⌘` `H` — Solve what's on screen.** Screenshots a coding problem and returns the approach, code, and time/space complexity.
-- **The `▢` button** (top bar) — start/stop **listening** to a meeting. The green dot means it's live.
-- **Type a question** in the box and press `↵` to ask about your screen or conversation.
-- **Smart** — flip it on for a smarter, more thorough model; off for fast and cheap.
-- **Hide** collapses the panel to just the top bar. Drag cue around by the **top pill**. Quit with `⌘` `⇧` `X`.
-
-The panel is see-through and click-through — the empty space around it never blocks the app behind it.
-
----
-
-## How it works (under the hood)
-
-cue is an [Electron](https://www.electronjs.org/) app. Everything runs locally except the calls to your chosen AI provider.
-
-**The three inputs are kept completely separate:**
-- **Screen** — captured with Electron's `desktopCapturer` (full-resolution screenshots, taken only when a feature needs one).
-- **Your mic ("You")** — `getUserMedia` → downsampled to 16 kHz audio → transcribed.
-- **Meeting audio ("Them")** — `getDisplayMedia` loopback capture of your system's output audio, kept on its own channel so cue knows *who* said what.
-
-Both audio streams are transcribed (OpenAI Whisper or Gemini) and fed, with an optional screenshot, to your AI model. Responses **stream** into the panel word-by-word.
-
-**The invisibility** is a single macOS window flag: `setContentProtection(true)`, which sets `NSWindowSharingNone`. This asks the window server to exclude cue from screen-capture streams. It's the same mechanism DRM apps and Zoom's own toolbar use. It is **not** a GPU trick or a special overlay layer — and on macOS 15.4+ Apple lets some capture tools ignore it, which is why it's best-effort (see the disclaimer at the top).
-
-```
-main process ──┬─ overlay window (frameless, transparent, always-on-top, content-protected)
-               ├─ screenshot capture (desktopCapturer)
-               ├─ speech-to-text (Whisper / Gemini)      ── "You" + "Them" channels
-               └─ LLM streaming (OpenAI / Anthropic / Gemini)
-renderer ──────┴─ the glass UI + mic capture + system-audio loopback
-```
-
----
-
-## Troubleshooting
-
-**"It says give access, but I already gave access."**
-You probably granted an older build. Because the app is ad-hoc signed, a rebuild changes its identity and macOS stops honoring the old grant (the checkmark can linger). Toggle cue **off and on** in System Settings → Screen Recording, or remove and re-add it.
-
-**A feature returns "403" / "no access to model."**
-Your API key is restricted. Most often it's an OpenAI **project key that only allows chat models** — it works for screen/coding help but 403s on transcription (Whisper). Fix: enable audio/Whisper on the key, use an unrestricted key, or add a Gemini key (cue falls back to it for transcription).
-
-**Listening does nothing / no transcript.**
-Check Settings shows a transcription-capable key (OpenAI with Whisper, or Gemini). Also make sure Screen Recording is granted (meeting audio needs it).
-
-**cue shows up in my Zoom share.**
-Set Zoom's **Screen capture mode** to *"Advanced capture with window filtering"* (see Step 3). And remember: on macOS 15.4+ this can still fail — it's best-effort.
-
-**"cue is damaged and can't be opened."**
-Run `xattr -cr /Applications/cue.app` in Terminal once (see Install → Option A).
-
----
-
-## Privacy
-
-- No accounts, no servers, no telemetry. cue collects nothing.
-- Your API keys live in a local file (`cue-data.json`) and are sent only to the provider you chose.
-- Screenshots and audio are sent to your AI provider only when a feature runs, and are not stored by cue beyond the current session's transcript (kept in memory).
-
-## Contributing
-
-Issues and PRs welcome. cue is intentionally small and readable — `main.js` (app + capture + AI), `renderer/` (the UI), `src/` (providers). No build step for the source (plain HTML/CSS/JS).
-
-## Credits & license
-
-Built as an open-source study of how tools like **Cluely** and **Interview Coder** work. Modeled on the open-source clones `pickle-com/glass` and `sohzm/cheating-daddy`.
-
-**License: [GPL-3.0-or-later](LICENSE).**
+Based on the original [cue project](https://github.com/Blueturboguy07/cue) and its open-source inspiration from [glass](https://github.com/pickle-com/glass) and [cheating-daddy](https://github.com/sohzm/cheating-daddy). Licensed under the [GPL-3.0-or-later](LICENSE).

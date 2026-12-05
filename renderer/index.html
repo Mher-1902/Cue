@@ -57,23 +57,9 @@
         <button id="s-close" class="s-close">Done</button>
       </div>
       <div class="s-body">
-        <label class="s-label">Provider</label>
-        <div class="s-seg" id="provider-seg">
-          <button data-provider="openai">OpenAI</button>
-          <button data-provider="anthropic">Anthropic</button>
-          <button data-provider="gemini">Gemini</button>
-        </div>
-
-        <label class="s-label">API keys <span class="s-hint">stored locally in cue-data.json</span></label>
-        <div class="s-field"><span>OpenAI</span><input id="key-openai" type="password" placeholder="sk-..." autocomplete="off" /></div>
-        <div class="s-field"><span>Anthropic</span><input id="key-anthropic" type="password" placeholder="sk-ant-..." autocomplete="off" /></div>
-        <div class="s-field"><span>Gemini</span><input id="key-gemini" type="password" placeholder="AIza..." autocomplete="off" /></div>
-
-        <label class="s-label">Models <span class="s-hint">fast = Smart off · smart = Smart on</span></label>
-        <div class="s-field"><span>Fast</span><input id="model-fast" type="text" autocomplete="off" /></div>
-        <div class="s-field"><span>Smart</span><input id="model-smart" type="text" autocomplete="off" /></div>
-
-        <div class="s-status" id="s-status"></div>
+        <label class="s-label" for="model-name">Local Ollama model</label>
+        <div class="s-field"><input id="model-name" type="text" autocomplete="off" spellcheck="false" /></div>
+        <div class="s-status">Enter an installed model name. Screen features require a model with vision.</div>
       </div>
     </div>
   </div>

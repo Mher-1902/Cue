@@ -1,99 +1,127 @@
-// LLM factory — OpenAI / Anthropic / Gemini behind one streaming interface.
-// stream({ system, turns:[{role,text}], imageDataUrl, maxTokens, onToken }) -> Promise<fullText>
+const { spawn } = require('node:child_process');
+const { setTimeout: delay } = require('node:timers/promises');
+const { findExecutable } = require('./local-tools');
 
-function stripDataUrl(dataUrl) {
-  const m = /^data:(.+?);base64,(.*)$/s.exec(dataUrl || '');
-  return m ? { mime: m[1], b64: m[2] } : null;
+const OLLAMA_HOST = '127.0.0.1:11434';
+const DEFAULT_MODEL = 'gemma4:26b-nvfp4';
+let ownedServer = null;
+let starting = null;
+
+async function ollamaRunning() {
+  try {
+    const response = await fetch(`http://${OLLAMA_HOST}/api/version`, {
+      signal: AbortSignal.timeout(1000), redirect: 'error'
+    });
+    if (!response.ok) { await response.body?.cancel(); return false; }
+    return typeof (await response.json()).version === 'string';
+  } catch { return false; }
 }
 
-async function streamOpenAI({ apiKey, model, system, turns, imageDataUrl, maxTokens, onToken }) {
-  const OpenAI = require('openai');
-  const client = new OpenAI({ apiKey });
-  const messages = [{ role: 'system', content: system }];
-  turns.forEach((t, i) => {
-    const last = i === turns.length - 1;
-    if (last && imageDataUrl && t.role === 'user') {
-      messages.push({ role: 'user', content: [
-        { type: 'text', text: t.text },
-        { type: 'image_url', image_url: { url: imageDataUrl } }
-      ] });
-    } else {
-      messages.push({ role: t.role, content: t.text });
-    }
+function stopOllama() {
+  const instance = ownedServer;
+  ownedServer = null;
+  instance?.kill();
+}
+
+async function startOllama() {
+  const binary = findExecutable('ollama');
+  if (!binary) throw new Error('Install Ollama on this Mac to use local models.');
+  const instance = spawn(binary, ['serve'], {
+    env: { ...process.env, OLLAMA_HOST, OLLAMA_NO_CLOUD: '1', OLLAMA_NOPRUNE: '1' },
+    stdio: 'ignore'
   });
-  const stream = await client.chat.completions.create({ model, messages, stream: true, max_tokens: maxTokens });
-  let full = '';
-  for await (const part of stream) {
-    const d = part.choices && part.choices[0] && part.choices[0].delta && part.choices[0].delta.content;
-    if (d) { full += d; onToken(d); }
+  ownedServer = instance;
+  let spawnError;
+  instance.once('error', (error) => { spawnError = error; });
+  instance.once('close', () => { if (ownedServer === instance) ownedServer = null; });
+
+  for (let attempt = 0; attempt < 30; attempt++) {
+    if (await ollamaRunning()) return;
+    if (spawnError) throw new Error(`Could not start Ollama. ${spawnError.message}`);
+    if (ownedServer !== instance) break;
+    await delay(250);
   }
-  return full;
+  if (ownedServer === instance) stopOllama();
+  throw new Error(`Ollama could not start on ${OLLAMA_HOST}. Check that the port is available.`);
 }
 
-async function streamAnthropic({ apiKey, model, system, turns, imageDataUrl, maxTokens, onToken }) {
-  const Anthropic = require('@anthropic-ai/sdk');
-  const client = new Anthropic({ apiKey });
-  const messages = turns.map((t, i) => {
-    const last = i === turns.length - 1;
-    if (last && imageDataUrl && t.role === 'user') {
-      const img = stripDataUrl(imageDataUrl);
-      const content = [];
-      if (img) content.push({ type: 'image', source: { type: 'base64', media_type: img.mime, data: img.b64 } });
-      content.push({ type: 'text', text: t.text });
-      return { role: 'user', content };
+async function ensureOllama() {
+  if (await ollamaRunning()) return;
+  if (!starting) starting = startOllama().finally(() => { starting = null; });
+  await starting;
+}
+
+async function post(endpoint, payload, timeout) {
+  const response = await fetch(`http://${OLLAMA_HOST}/api/${endpoint}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    redirect: 'error',
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(timeout)
+  });
+  if (!response.ok) {
+    const detail = await response.json().catch(() => null);
+    if (endpoint === 'show' && response.status === 404) {
+      throw new Error(`Install this model locally with ollama pull ${payload.model}.`);
     }
-    return { role: t.role, content: t.text };
-  });
-  const stream = await client.messages.create({ model, max_tokens: maxTokens, system, messages, stream: true });
-  let full = '';
-  for await (const ev of stream) {
-    if (ev.type === 'content_block_delta' && ev.delta && ev.delta.type === 'text_delta') { full += ev.delta.text; onToken(ev.delta.text); }
+    throw new Error(detail?.error || `Ollama returned HTTP ${response.status}.`);
   }
-  return full;
+  return response;
 }
 
-async function streamGemini({ apiKey, model, system, turns, imageDataUrl, maxTokens, onToken }) {
-  const { GoogleGenAI } = require('@google/genai');
-  const ai = new GoogleGenAI({ apiKey });
-  const contents = turns.map((t, i) => {
-    const last = i === turns.length - 1;
-    const parts = [{ text: t.text }];
-    if (last && imageDataUrl && t.role === 'user') {
-      const img = stripDataUrl(imageDataUrl);
-      if (img) parts.push({ inlineData: { mimeType: img.mime, data: img.b64 } });
-    }
-    return { role: t.role === 'assistant' ? 'model' : 'user', parts };
-  });
-  const stream = await ai.models.generateContentStream({
-    model, contents, config: { systemInstruction: system, maxOutputTokens: maxTokens }
-  });
-  let full = '';
-  for await (const chunk of stream) {
-    const t = chunk && chunk.text;
-    if (t) { full += t; onToken(t); }
+async function modelCapabilities(model) {
+  if (!/^[\w./-]+(?::[\w.-]+)?$/.test(model) || /(?:-cloud|:cloud)(?:$|[-.])/i.test(model)) {
+    throw new Error('Enter an installed local Ollama model in Settings.');
   }
-  return full;
+  await ensureOllama();
+  const response = await post('show', { model }, 10000);
+  const info = await response.json();
+  if (info.remote_host || info.remote_model) throw new Error('Choose a model stored on this Mac.');
+  return info.capabilities || [];
 }
 
-function createLLM(settings) {
-  const provider = settings.provider;
-  const keys = settings.apiKeys || {};
-  const apiKey = keys[provider];
-  const tier = settings.smart ? 'smart' : 'fast';
-  const model = (settings.models[provider] || {})[tier];
-  const maxTokens = settings.smart ? 1400 : 700;
+function createLLM({ model, smart }) {
+  let capabilitiesPromise;
+  const capabilities = () => capabilitiesPromise ??= modelCapabilities(model);
 
   return {
-    provider, model, apiKey,
-    ready: !!apiKey && !!model,
-    async stream(params) {
-      const args = { apiKey, model, maxTokens, ...params };
-      if (provider === 'openai') return streamOpenAI(args);
-      if (provider === 'anthropic') return streamAnthropic(args);
-      if (provider === 'gemini') return streamGemini(args);
-      throw new Error('unknown provider: ' + provider);
+    async supportsImages() { return (await capabilities()).includes('vision'); },
+    async stream({ system, turns, imageDataUrl, onToken }) {
+      const features = await capabilities();
+      const messages = [{ role: 'system', content: system }];
+      for (const { role, text } of turns) messages.push({ role, content: text });
+      if (imageDataUrl && features.includes('vision')) {
+        messages.at(-1).images = [imageDataUrl.slice(imageDataUrl.indexOf(',') + 1)];
+      }
+
+      const payload = { model, messages, stream: true, options: { num_ctx: 4096, num_predict: smart ? 1400 : 700 } };
+      if (features.includes('thinking')) payload.think = smart;
+      const response = await post('chat', payload, 180000);
+      if (!response.body) throw new Error('Ollama returned an empty stream.');
+
+      let pending = '';
+      let full = '';
+      let done = false;
+      function consume(line) {
+        if (!line.trim()) return;
+        const event = JSON.parse(line);
+        if (event.error) throw new Error(event.error);
+        if (event.done) done = true;
+        const text = event.message?.content;
+        if (text) { full += text; onToken(text); }
+      }
+
+      for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
+        const lines = (pending + chunk).split('\n');
+        pending = lines.pop();
+        for (const line of lines) consume(line);
+      }
+      consume(pending);
+      if (!done) throw new Error('Ollama stopped streaming before the response finished.');
+      if (!full) throw new Error('The local model returned no answer. Try a shorter prompt or turn off Smart.');
+      return full;
     }
   };
 }
 
-module.exports = { createLLM };
+module.exports = { createLLM, DEFAULT_MODEL, stopOllama };

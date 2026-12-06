@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:;" />
   <title>cue</title>
+  <link rel="stylesheet" href="../node_modules/katex/dist/katex.min.css" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -11,17 +12,29 @@
     <!-- Top-center floating pill toolbar (drag handle) -->
     <div id="toolbar">
       <button class="tb-logo" id="logo-btn" title="cue"></button>
+      <span class="drag-handle" title="Drag Cue" aria-hidden="true"></span>
       <div class="tb-divider"></div>
       <button class="tb-hide" id="hide-btn"><span class="chev"></span><span>Hide</span></button>
       <div class="tb-divider"></div>
-      <button class="tb-stop" id="stop-btn" title="Start / stop listening"></button>
+      <button type="button" class="tb-stop" id="stop-btn" aria-pressed="false" title="Start / stop listening"><span class="ic"></span><span id="listen-label">Listen</span></button>
+      <button type="button" class="text-action" id="history-btn">History</button>
     </div>
 
     <!-- Main assistant panel -->
     <div id="panel-wrap">
       <span id="live-dot" class="off"></span>
       <div id="panel" class="glass no-drag">
-        <div id="messages"></div>
+        <section id="response-pane" aria-label="Cue response" tabindex="0">
+          <p class="response-progress" id="reply-progress" role="status" hidden>Preparing reply…</p>
+          <div id="messages"></div>
+        </section>
+        <div class="capture-notice" id="capture-notice" hidden>
+          <span id="source-status" role="status"></span>
+          <button type="button" class="text-action" id="capture-settings" hidden>Open settings</button>
+          <button type="button" class="text-action" id="copy-current" hidden>Copy transcript</button>
+          <button type="button" class="text-action" id="retry-save" hidden>Retry save</button>
+        </div>
+        <div id="cue-status" role="status"></div>
 
         <div id="action-row">
           <button class="act" data-mode="assist"><span class="ic"></span><span>Assist</span></button>
@@ -36,10 +49,11 @@
         <div id="composer">
           <div id="input-area">
             <div id="placeholder">Ask about your screen or conversation, or <span class="keycap">⌘</span><span class="keycap">⏎</span> for Assist</div>
-            <textarea id="input" rows="1" spellcheck="false"></textarea>
+            <textarea id="input" rows="1" aria-label="Ask Cue" spellcheck="false"></textarea>
           </div>
           <div id="composer-bottom">
             <button id="smart-toggle" class="smart-pill"><span class="ic"></span><span>Smart</span></button>
+            <button type="button" id="instructions-btn" class="text-action">Reply instructions</button>
             <button id="more-btn" class="more-btn" title="Settings"></button>
             <div class="spacer"></div>
             <button id="send-btn" title="Send"></button>
@@ -47,6 +61,7 @@
         </div>
       </div>
     </div>
+    <button type="button" id="resize-grip" aria-label="Resize Cue" title="Drag to resize Cue. Arrow keys resize when focused."></button>
   </div>
 
   <!-- Settings -->
@@ -60,8 +75,35 @@
         <label class="s-label" for="model-name">Local Ollama model</label>
         <div class="s-field"><input id="model-name" type="text" autocomplete="off" spellcheck="false" /></div>
         <div class="s-status">Enter an installed model name. Screen features require a model with vision.</div>
+        <label class="s-label" for="reply-instructions">Reply instructions</label>
+        <div class="s-field"><textarea id="reply-instructions" rows="4" maxlength="2000" placeholder="Sound casual and keep it to two sentences."></textarea></div>
+        <div class="s-status">Saved as your default for replies during calls.</div>
       </div>
     </div>
+  </div>
+
+  <div id="history-scrim" class="hidden">
+    <section id="history" class="glass" role="dialog" aria-modal="true" aria-labelledby="history-title">
+      <div class="s-head">
+        <button type="button" class="text-action" id="history-back" hidden>Back</button>
+        <h2 class="s-title" id="history-title">Transcript history</h2>
+        <button type="button" class="s-close" id="history-close">Done</button>
+      </div>
+      <p class="history-status empty-state" id="history-status" role="status" hidden></p>
+      <ul id="history-list" class="history-list"></ul>
+      <div id="history-detail" class="history-detail" hidden>
+        <ol class="turn-list" id="history-turns"></ol>
+      </div>
+      <div class="transcript-actions" id="history-actions" hidden>
+        <button type="button" class="text-action" id="history-copy">Copy transcript</button>
+        <button type="button" class="text-action danger" id="history-delete">Delete</button>
+      </div>
+      <div class="delete-confirm" id="history-delete-confirm" hidden>
+        <span>Delete this saved transcript?</span>
+        <button type="button" class="text-action" id="history-keep">Keep</button>
+        <button type="button" class="text-action danger" id="history-confirm-delete">Delete transcript</button>
+      </div>
+    </section>
   </div>
 
   <!-- First-run tutorial / walkthrough -->
@@ -82,6 +124,10 @@
   </div>
 
   <script src="icons.js"></script>
+  <script src="audio.js"></script>
+  <script src="meetings.js"></script>
+  <script src="../node_modules/katex/dist/katex.min.js"></script>
+  <script src="latex.js"></script>
   <script src="renderer.js"></script>
 </body>
 </html>

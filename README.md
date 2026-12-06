@@ -38,24 +38,36 @@ On Apple silicon, the build creates `dist/mac-arm64/Cue.app`. Move it to Applica
 ## Grant macOS access
 
 - **Ask and Assist** use a screenshot when the selected model supports vision. Enable Cue in **System Settings → Privacy & Security → Screen & System Audio Recording**.
-- **Listen** uses your microphone and the Mac’s system audio. Allow Cue’s prompts for **Microphone** and **System Audio Recording** when they appear.
+- **Listen** uses your microphone and the Mac’s system audio. Allow Cue’s prompts for **Microphone** and **System Audio Recording** when they appear. If a rebuilt app shows **System audio unavailable**, use **Open settings** to refresh Cue’s entry in **Screen & System Audio Recording**, then reopen Cue.
 - Choose **Quit & Reopen** when macOS asks. If capture fails after replacing an ad-hoc signed build, remove the old Cue entry from Screen & System Audio Recording and add the current `Cue.app`. Start listening again to refresh any audio prompts.
 
 When launching from an editor or terminal, check the app name macOS shows in the permission prompt. The packaged build uses the Cue app entry.
+
+For permissions to carry across packaged updates, sign each release with the same Apple signing identity and keep the bundle identifier `com.cue.overlay`. With a Developer ID Application certificate installed in Keychain, set `CUE_MAC_SIGNING_IDENTITY` to the certificate name when running `npm run dist`. macOS may ask for permission when you first switch from an ad-hoc build to a certificate-signed build.
 
 ## Use Cue
 
 | Action | Shortcut or control | Inputs |
 | --- | --- | --- |
 | Ask about the screen or conversation | Type a question and press `Return` | Screenshot and recent transcript |
-| Assist | `⌘ Return` or **Assist** | Screenshot and recent transcript |
+| Reply to the latest exchange while listening | `⌘ Return` or **What should I say?** | Latest **Them** turn and preceding **You** turn |
+| Assist | **Assist** or `⌘ Return` outside a call | Screenshot and recent transcript |
 | Work through a coding problem | `⌘ H` | Screenshot |
-| Start or stop listening | Square button in the top bar | Microphone and system audio |
+| Start or stop listening | **Listen** or **Stop** in the top bar | Microphone and system audio |
 | Draft a reply, suggest follow-ups, or recap | Action buttons below the response | Transcript |
 | Collapse or reopen | **Hide** or the Cue Dock icon | |
+| Move or resize Cue | Drag the top bar, a window edge, or the lower-right resize grip | |
 | Quit | `⌘ ⇧ X` | |
 
-Turn on **Smart** for harder questions. It gives the model more output room and enables reasoning on supported models. To switch models, open **Settings** from the panel or press `⌘ ,`, then enter a tag from `ollama list`. Screenshot features require vision support.
+During an online call, the transcript labels your microphone as **You** and audio playing through your Mac as **Them**. **Stop** finishes the remaining audio and saves the transcript. Open **History** to read, copy, or delete saved calls. The labels follow the audio source, so **Them** represents the remote side of a call.
+
+Open **Reply instructions** before or during a call to set a default tone or format for meeting replies. **⌘ Return** answers the latest exchange, with a short grace period for speech already in progress. Cue uses both speakers and relevant earlier remarks from that session. Typed questions can also use those earlier remarks. Press **Listen** again to start a fresh session.
+
+Cue uses a 12,288-token context per request. A long meeting can exceed that window for **Recap**. The complete transcript remains available in **History** after you stop.
+
+Cue typesets inline and display LaTeX locally when a reply finishes. Code snippets and literal dollar amounts retain their original formatting.
+
+Turn on **Smart** for harder typed or screen questions. It gives the model more output room and enables reasoning on supported models. Live meeting replies stream directly. To switch models, open **Settings** from the panel or press `⌘ ,`, then enter a tag from `ollama list`. Screenshot features require vision support.
 
 ## How it works
 
@@ -64,13 +76,14 @@ flowchart LR
     Screen[Screen] -->|On-demand screenshot| Context[Prompt context]
     Mic[Microphone] --> Speech[whisper.cpp]
     Audio[System audio] --> Speech
-    Speech -->|Local transcript| Context
+    Speech -->|Speaker-labeled transcript| Context
+    Speech -->|After Stop| History[Local transcript history]
     Question[Question or action] --> Context
     Context --> Ollama[Ollama at 127.0.0.1:11434]
     Ollama -->|Streamed answer| Panel[Cue panel]
 ```
 
-Cue starts a local-only Ollama server when needed. Ollama handles model loading and GPU inference. Whisper.cpp transcribes the microphone and system-audio channels separately on the CPU so Ollama can use the GPU. Cue keeps the transcript in memory for the session, removes temporary transcription output after reading it, and stores app preferences in `cue-data.json` inside Electron’s app data folder.
+Cue starts a local-only Ollama server when needed and loads the reply model when you press **Listen**. Whisper.cpp transcribes microphone and system audio separately at speech pauses. On Apple silicon it uses Metal with a CPU fallback. Cue sends the latest meeting exchange to Ollama for a live reply. Open **History** after stopping to read the full transcript. Completed transcripts are stored in the `transcripts/` directory inside Cue’s local app data until you delete them. Cue streams raw audio to Whisper through a local process pipe and removes temporary transcription output after reading it. App preferences, including reply instructions and window placement, are stored in `cue-data.json`.
 
 The overlay requests macOS content protection. Whether a recording or screen share includes the panel depends on the capture app and macOS version.
 
@@ -89,5 +102,7 @@ On a 24 GiB Apple M5 with Gemma already loaded in Ollama’s MLX backend, a 160-
 | [`scripts/package-mac.mjs`](scripts/package-mac.mjs) | Apple silicon and Intel Mac bundles, app icon, and ZIP packaging |
 
 If the model is missing, verify the tag with `ollama list`. For silent transcription, check `whisper-cli`, the speech model file, and Cue’s audio permissions. To use a different local Whisper model when launching from a shell, set `CUE_WHISPER_MODEL` to its path.
+
+Run `npm test` to check the meeting pipeline and transcript storage.
 
 Based on the original [cue project](https://github.com/Blueturboguy07/cue) and its open-source inspiration from [glass](https://github.com/pickle-com/glass) and [cheating-daddy](https://github.com/sohzm/cheating-daddy). Licensed under the [GPL-3.0-or-later](LICENSE).

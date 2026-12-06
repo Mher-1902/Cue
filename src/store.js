@@ -4,11 +4,21 @@ const { app } = require('electron');
 const { DEFAULT_MODEL } = require('./llm');
 
 const FILE = path.join(app.getPath('userData'), 'cue-data.json');
+const MAX_REPLY_INSTRUCTIONS = 2000;
 let data;
 
 function normalize(saved) {
   const model = typeof saved?.model === 'string' ? saved.model.trim() : '';
-  return { model: model || DEFAULT_MODEL, smart: saved?.smart === true, onboarded: saved?.onboarded === true };
+  const bounds = saved?.windowBounds;
+  const hasBounds = bounds && ['x', 'y', 'width', 'height'].every((key) => Number.isInteger(bounds[key]))
+    && bounds.width > 0 && bounds.height > 0;
+  return {
+    model: model || DEFAULT_MODEL,
+    smart: saved?.smart === true,
+    onboarded: saved?.onboarded === true,
+    replyInstructions: typeof saved?.replyInstructions === 'string' ? saved.replyInstructions.trim().slice(0, MAX_REPLY_INSTRUCTIONS) : '',
+    windowBounds: hasBounds ? { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height } : null
+  };
 }
 
 function save() {

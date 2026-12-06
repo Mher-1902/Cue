@@ -19,6 +19,8 @@ const bundleName = `${appName}.app`;
 const appFiles = new Set(['main.js', 'preload.js', 'package.json', 'LICENSE', 'src', 'renderer', 'node_modules']);
 const makeZip = process.argv.includes('--zip');
 const zipName = `cue-${manifest.version}${archSuffix}-mac.zip`;
+const signingIdentity = process.env.CUE_MAC_SIGNING_IDENTITY?.trim() || '-';
+const adHoc = signingIdentity === '-';
 const run = promisify(execFile);
 await mkdir(dist, { recursive: true });
 const staging = await mkdtemp(join(dist, '.cue-build-'));
@@ -52,10 +54,10 @@ try {
       NSAudioCaptureUsageDescription: 'cue captures system audio to transcribe the other participant in a call.'
     },
     osxSign: {
-      identity: '-',
-      identityValidation: false,
+      identity: signingIdentity,
+      identityValidation: !adHoc,
       // Ad-hoc builds lack the team identity hardened runtime needs for bundled frameworks.
-      optionsForFile: () => ({ hardenedRuntime: false }),
+      optionsForFile: () => ({ hardenedRuntime: !adHoc }),
       preEmbedProvisioningProfile: false,
       preAutoEntitlements: false,
       continueOnError: false

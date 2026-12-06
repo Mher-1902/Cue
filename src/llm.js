@@ -4,6 +4,8 @@ const { findExecutable } = require('./local-tools');
 
 const OLLAMA_HOST = '127.0.0.1:11434';
 const DEFAULT_MODEL = 'gemma4:26b-nvfp4';
+const CONTEXT_TOKENS = 12_288;
+const MEETING_KEEP_ALIVE = '30m';
 let ownedServer = null;
 let starting = null;
 
@@ -86,7 +88,15 @@ function createLLM({ model, smart }) {
 
   return {
     async supportsImages() { return (await capabilities()).includes('vision'); },
-    async stream({ system, turns, imageDataUrl, onToken }) {
+    async warm() {
+      await capabilities();
+      const response = await post('generate', {
+        model, stream: false, keep_alive: MEETING_KEEP_ALIVE, options: { num_ctx: CONTEXT_TOKENS }
+      }, 60_000);
+      const result = await response.json();
+      if (result.error) throw new Error(result.error);
+    },
+    async stream({ system, turns, imageDataUrl, onToken, live = false }) {
       const features = await capabilities();
       const messages = [{ role: 'system', content: system }];
       for (const { role, text } of turns) messages.push({ role, content: text });
@@ -94,19 +104,27 @@ function createLLM({ model, smart }) {
         messages.at(-1).images = [imageDataUrl.slice(imageDataUrl.indexOf(',') + 1)];
       }
 
-      const payload = { model, messages, stream: true, options: { num_ctx: 4096, num_predict: smart ? 1400 : 700 } };
-      if (features.includes('thinking')) payload.think = smart;
+      const payload = {
+        model, messages, stream: true,
+        options: { num_ctx: CONTEXT_TOKENS, num_predict: live ? 700 : smart ? 3600 : 2400 }
+      };
+      if (live) payload.keep_alive = MEETING_KEEP_ALIVE;
+      if (features.includes('thinking')) payload.think = smart && !live;
       const response = await post('chat', payload, 180000);
       if (!response.body) throw new Error('Ollama returned an empty stream.');
 
       let pending = '';
       let full = '';
       let done = false;
+      let stoppedAtLimit = false;
       function consume(line) {
         if (!line.trim()) return;
         const event = JSON.parse(line);
         if (event.error) throw new Error(event.error);
-        if (event.done) done = true;
+        if (event.done) {
+          done = true;
+          stoppedAtLimit = event.done_reason === 'length';
+        }
         const text = event.message?.content;
         if (text) { full += text; onToken(text); }
       }
@@ -119,6 +137,7 @@ function createLLM({ model, smart }) {
       consume(pending);
       if (!done) throw new Error('Ollama stopped streaming before the response finished.');
       if (!full) throw new Error('The local model returned no answer. Try a shorter prompt or turn off Smart.');
+      if (stoppedAtLimit) throw new Error('The reply reached its length limit.');
       return full;
     }
   };

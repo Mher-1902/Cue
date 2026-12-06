@@ -7,7 +7,7 @@
   // ---- paint icons -------------------------------------------------------
   $('#logo-btn').innerHTML = icon('logo', { size: 18 });
   $('.tb-hide .chev').innerHTML = icon('chevron-down', { size: 14 });
-  $('#stop-btn').innerHTML = icon('stop-square', { size: 15 });
+  $('#stop-btn .ic').innerHTML = icon('stop-square', { size: 14 });
   document.querySelector('.act[data-mode="assist"] .ic').innerHTML = icon('sparkles', { size: 16 });
   document.querySelector('.act[data-mode="say"] .ic').innerHTML = icon('wand-sparkles', { size: 16 });
   document.querySelector('.act[data-mode="followup"] .ic').innerHTML = icon('message-circle', { size: 16 });
@@ -19,10 +19,26 @@
   // ---- state -------------------------------------------------------------
   let settings = null;
   let busy = false;
+  let responseMeetingId = null;
+  let ignoreResponse = false;
   let aiEl = null;       // current streaming <div class="ai-text">
   let caretEl = null;
 
   const messages = $('#messages');
+  const responsePane = $('#response-pane');
+  const replyProgress = $('#reply-progress');
+  const meetingPanel = window.initMeetingPanel(cue, {
+    showStatus,
+    setInteractive: () => setIgnore(false),
+    onMeetingChanged(id) {
+      if (responseMeetingId && id !== responseMeetingId) {
+        ignoreResponse = true;
+        replyProgress.hidden = true;
+        clearMessages();
+        responseMeetingId = null;
+      }
+    }
+  });
 
   function esc(s) { return s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
 
@@ -50,7 +66,7 @@
     return html;
   }
 
-  function clearMessages() { messages.innerHTML = ''; aiEl = null; caretEl = null; }
+  function clearMessages() { messages.replaceChildren(); aiEl = null; caretEl = null; }
 
   function addUserBubble(text) {
     const b = document.createElement('div');
@@ -71,17 +87,20 @@
 
   function appendToken(t) {
     if (!aiEl) startAi(false);
+    const follow = responsePane.scrollHeight - responsePane.scrollTop - responsePane.clientHeight < 38;
     aiEl.dataset.raw += t;
     const span = document.createElement('span');
     span.className = 'w';
     span.textContent = t;
     aiEl.insertBefore(span, caretEl);
+    if (follow) responsePane.scrollTop = responsePane.scrollHeight;
   }
 
   function finalizeAi() {
     if (!aiEl) return;
     const raw = aiEl.dataset.raw || '';
     aiEl.innerHTML = renderMarkdown(raw);
+    window.renderReplyMath(aiEl);
     aiEl = null; caretEl = null;
   }
 
@@ -89,8 +108,6 @@
 
   // ---- actions -----------------------------------------------------------
   function runMode(mode, text) {
-    if (busy) return;
-    setBusy(true);
     cue.ask({ mode, text: text || '' });
   }
 
@@ -113,6 +130,7 @@
   $('#input-area').addEventListener('click', () => input.focus());
 
   function send() {
+    if (busy) return;
     const text = input.value.trim();
     if (!text) { runMode('assist', ''); return; }
     input.value = ''; syncPlaceholder();
@@ -121,7 +139,6 @@
   $('#send-btn').addEventListener('click', send);
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.metaKey) { e.preventDefault(); send(); }
-    if (e.key === 'Enter' && e.metaKey) { e.preventDefault(); runMode('assist', ''); }
   });
 
   // Smart toggle
@@ -136,6 +153,9 @@
   function setPanelCollapsed(collapsed) {
     $('#panel').classList.toggle('collapsed', collapsed);
     $('#hide-btn').classList.toggle('collapsed', collapsed);
+    $('#hide-btn span:last-child').textContent = collapsed ? 'Show' : 'Hide';
+    $('#hide-btn').setAttribute('aria-expanded', String(!collapsed));
+    $('#resize-grip').hidden = collapsed;
     $('#live-dot').style.display = collapsed ? 'none' : '';
   }
   $('#hide-btn').addEventListener('click', () => {
@@ -143,103 +163,47 @@
   });
   cue.on('window:reopen', () => setPanelCollapsed(false));
 
-  // Stop = start/stop listening. Kick off system-audio capture straight from the click so
-  // the user-gesture is fresh for getDisplayMedia (loopback capture needs it).
-  $('#stop-btn').addEventListener('click', () => {
-    const turningOn = !$('#stop-btn').classList.contains('active');
-    if (turningOn) startSystemAudio();
-    cue.captureToggle();
-  });
-
-  // ---- capture: mic (renderer side) --------------------------------------
-  let audioCtx = null, micStream = null, micNode = null, micProc = null;
-  async function startMic() {
-    if (micStream) return;
-    try {
-      micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
-      audioCtx = new AudioContext({ sampleRate: 16000 });
-      micNode = audioCtx.createMediaStreamSource(micStream);
-      micProc = audioCtx.createScriptProcessor(4096, 1, 1);
-      const sink = audioCtx.createGain(); sink.gain.value = 0; // run processor silently
-      micNode.connect(micProc); micProc.connect(sink); sink.connect(audioCtx.destination);
-      micProc.onaudioprocess = (e) => {
-        const f = e.inputBuffer.getChannelData(0);
-        const out = new Int16Array(f.length);
-        for (let i = 0; i < f.length; i++) { const s = Math.max(-1, Math.min(1, f[i])); out[i] = s < 0 ? s * 0x8000 : s * 0x7fff; }
-        cue.micPcm(out.buffer);
-      };
-    } catch (err) {
-      cue.log('mic error: ' + (err && err.message));
-    }
-  }
-  function stopMic() {
-    if (micProc) { micProc.disconnect(); micProc.onaudioprocess = null; micProc = null; }
-    if (micNode) { micNode.disconnect(); micNode = null; }
-    if (audioCtx) { audioCtx.close(); audioCtx = null; }
-    if (micStream) { micStream.getTracks().forEach((t) => t.stop()); micStream = null; }
-  }
-
-  // ---- capture: system/meeting audio (getDisplayMedia loopback, in cue's process) ----
-  let sysStream = null, sysCtx = null, sysNode = null, sysProc = null;
-  async function startSystemAudio() {
-    if (sysStream) return;
-    try {
-      const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
-      stream.getVideoTracks().forEach((t) => t.stop()); // we only want the audio
-      const tracks = stream.getAudioTracks();
-      if (!tracks.length) { cue.log('system audio: no loopback track (macOS loopback unsupported here)'); stream.getTracks().forEach((t) => t.stop()); return; }
-      sysStream = stream;
-      sysCtx = new AudioContext({ sampleRate: 16000 });
-      sysNode = sysCtx.createMediaStreamSource(new MediaStream(tracks));
-      sysProc = sysCtx.createScriptProcessor(4096, 1, 1);
-      const sink = sysCtx.createGain(); sink.gain.value = 0;
-      sysNode.connect(sysProc); sysProc.connect(sink); sink.connect(sysCtx.destination);
-      sysProc.onaudioprocess = (e) => {
-        const f = e.inputBuffer.getChannelData(0);
-        const out = new Int16Array(f.length);
-        for (let i = 0; i < f.length; i++) { const s = Math.max(-1, Math.min(1, f[i])); out[i] = s < 0 ? s * 0x8000 : s * 0x7fff; }
-        cue.systemPcm(out.buffer);
-      };
-      cue.log('system audio: capturing loopback');
-    } catch (err) {
-      cue.log('system audio error: ' + (err && err.message));
-    }
-  }
-  function stopSystemAudio() {
-    if (sysProc) { sysProc.disconnect(); sysProc.onaudioprocess = null; sysProc = null; }
-    if (sysNode) { sysNode.disconnect(); sysNode = null; }
-    if (sysCtx) { sysCtx.close(); sysCtx = null; }
-    if (sysStream) { sysStream.getTracks().forEach((t) => t.stop()); sysStream = null; }
-  }
-
   // ---- events from main --------------------------------------------------
-  cue.on('capture:state', ({ active }) => {
-    $('#live-dot').classList.toggle('off', !active);
-    $('#stop-btn').classList.toggle('active', active);
-    if (active) startMic();
-    else { stopMic(); stopSystemAudio(); }
+  cue.on('llm:prepare', ({ meetingId }) => {
+    responseMeetingId = meetingId;
+    ignoreResponse = meetingPanel.current().meeting?.id !== meetingId;
+    replyProgress.textContent = 'Finishing transcription…';
+    replyProgress.hidden = ignoreResponse;
+    if (!ignoreResponse) {
+      clearMessages();
+      $('#cue-status').classList.remove('show');
+      setPanelCollapsed(false);
+    }
+    setBusy(true);
   });
-  cue.on('llm:start', ({ userBubble, small }) => {
+  cue.on('llm:start', ({ userBubble, small, meetingId }) => {
+    responseMeetingId = meetingId || null;
+    ignoreResponse = Boolean(meetingId && meetingPanel.current().meeting?.id !== meetingId);
+    replyProgress.textContent = 'Generating reply…';
+    replyProgress.hidden = ignoreResponse;
+    setBusy(true);
+    if (ignoreResponse) return;
+    setPanelCollapsed(false);
     clearMessages();
     if (userBubble) addUserBubble(userBubble);
     startAi(!!small);
-    setBusy(true);
+    responsePane.scrollTop = 0;
   });
-  cue.on('llm:token', ({ text }) => appendToken(text));
-  cue.on('llm:done', () => { finalizeAi(); setBusy(false); });
+  cue.on('llm:token', ({ text }) => {
+    if (ignoreResponse) return;
+    replyProgress.hidden = true;
+    appendToken(text);
+  });
+  cue.on('llm:done', () => { replyProgress.hidden = true; finalizeAi(); setBusy(false); });
   cue.on('llm:error', ({ message }) => {
+    if (ignoreResponse) return;
     if (!aiEl) startAi(true);
-    aiEl.dataset.raw = message; finalizeAi(); setBusy(false);
+    if (aiEl.dataset.raw) showStatus(message);
+    else aiEl.dataset.raw = message;
   });
   let statusTimer = null;
   function showStatus(message) {
-    let el = document.getElementById('cue-status');
-    if (!el) {
-      el = document.createElement('div');
-      el.id = 'cue-status';
-      const panel = document.getElementById('panel');
-      panel.insertBefore(el, document.getElementById('action-row'));
-    }
+    const el = $('#cue-status');
     el.textContent = message;
     el.classList.add('show');
     clearTimeout(statusTimer);
@@ -249,43 +213,74 @@
 
   // ---- settings ----------------------------------------------------------
   const scrim = $('#settings-scrim');
-  function openSettings() { fillSettings(); scrim.classList.remove('hidden'); }
+  const replyInstructions = $('#reply-instructions');
+  function openSettings(focus = $('#model-name')) {
+    if (!settings) return;
+    if (!$('#history-scrim').classList.contains('hidden')) meetingPanel.closeHistory();
+    fillSettings();
+    scrim.classList.remove('hidden');
+    setIgnore(false);
+    focus.focus();
+  }
   function closeSettings() { saveSettings(); scrim.classList.add('hidden'); }
-  $('#more-btn').addEventListener('click', openSettings);
+  $('#more-btn').addEventListener('click', () => openSettings());
+  $('#instructions-btn').addEventListener('click', () => openSettings(replyInstructions));
   $('#s-close').addEventListener('click', closeSettings);
   scrim.addEventListener('click', (e) => { if (e.target === scrim) closeSettings(); });
 
   function fillSettings() {
     $('#model-name').value = settings.model;
+    replyInstructions.value = settings.replyInstructions;
   }
   async function saveSettings() {
     const saved = await cue.settingsSet({ model: $('#model-name').value });
     settings.model = saved.model;
   }
 
-  // ---- example conversation (matches the reference screenshot) ------------
-  function showExample() {
-    clearMessages();
-    addUserBubble('What should I say?');
-    const ai = document.createElement('div');
-    ai.className = 'ai-text';
-    ai.textContent = '“A discounted cash flow model values a company by projecting future free cash flows and discounting them to present value using the weighted average cost of capital.”';
-    messages.appendChild(ai);
-  }
+  replyInstructions.addEventListener('input', () => {
+    settings.replyInstructions = replyInstructions.value;
+    void cue.settingsSet({ replyInstructions: settings.replyInstructions });
+  });
 
   // ---- global keys -------------------------------------------------------
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && !scrim.classList.contains('hidden')) closeSettings();
     if (e.metaKey && e.key === ',') { e.preventDefault(); openSettings(); }
+    if (e.metaKey && e.key === 'Enter') {
+      e.preventDefault();
+      if (!meetingPanel.current().globalReplyShortcut && !e.repeat) runMode('shortcut');
+    }
   });
 
   // ---- click-through: only the UI blocks the mouse; empty gaps pass to your screen ----
   let ignoring = null;
+  let dragResize = null;
   function setIgnore(v) { if (v !== ignoring) { ignoring = v; cue.setIgnoreMouse(v); } }
+  const grip = $('#resize-grip');
+  grip.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0) return;
+    dragResize = { x: event.screenX, y: event.screenY, width: window.innerWidth, height: window.innerHeight };
+    setIgnore(false);
+    grip.setPointerCapture(event.pointerId);
+    event.preventDefault();
+  });
+  grip.addEventListener('pointermove', (event) => {
+    if (!dragResize) return;
+    cue.resizeWindow(dragResize.width + event.screenX - dragResize.x, dragResize.height + event.screenY - dragResize.y);
+  });
+  grip.addEventListener('lostpointercapture', () => { dragResize = null; });
+  grip.addEventListener('keydown', (event) => {
+    const steps = { ArrowLeft: [-16, 0], ArrowRight: [16, 0], ArrowUp: [0, -16], ArrowDown: [0, 16] };
+    if (!steps[event.key]) return;
+    const [width, height] = steps[event.key];
+    event.preventDefault();
+    cue.resizeWindow(window.innerWidth + width, window.innerHeight + height);
+  });
   document.addEventListener('mousemove', (e) => {
     const el = document.elementFromPoint(e.clientX, e.clientY);
-    const overUI = !!(el && el.closest && el.closest('#toolbar, #panel-wrap, #settings-scrim, #onboard-scrim'));
-    setIgnore(!overUI);
+    const overUI = Boolean(el?.closest('#toolbar, #panel, #settings-scrim, #onboard-scrim, #history-scrim, #resize-grip'));
+    const edge = !grip.hidden && Math.min(e.clientX, e.clientY, window.innerWidth - e.clientX, window.innerHeight - e.clientY) <= 6;
+    setIgnore(!overUI && !edge && !dragResize);
   });
   setIgnore(true); // start fully click-through; hovering the panel re-enables it
 
@@ -315,12 +310,12 @@
     {
       icon: '🪟',
       title: 'Open Cue from the Dock',
-      body: 'Drag Cue by its top bar to move it. <strong>Hide</strong> collapses the panel, and clicking Cue in the Dock brings it back. The Dock indicator shows when Cue is running.'
+      body: 'Drag Cue by its top bar to move it and use the lower corner to resize it. <strong>Hide</strong> collapses the panel. Click Cue in the Dock to bring it back.'
     },
     {
       icon: '✨',
       title: 'You’re all set',
-      body: 'How to use cue:<ul><li><span class="kbd">⌘</span> <span class="kbd">↵</span> — <strong>Assist</strong> with whatever\'s on screen or being said</li><li><span class="kbd">⌘</span> <span class="kbd">H</span> — solve a coding problem on screen</li><li>Click <strong>▢</strong> in the top bar to start listening to a meeting</li><li>Type a question and press <span class="kbd">↵</span></li></ul>Reopen this guide anytime by clicking the <strong>cue logo</strong>. Quit with <span class="kbd">⌘</span><span class="kbd">⇧</span><span class="kbd">X</span>.'
+      body: 'Start with <strong>Listen</strong>. <strong>⌘↵</strong> suggests a reply to the latest exchange during a call. <strong>Stop</strong> saves the transcript in <strong>History</strong>. Set your preferred tone in <strong>Reply instructions</strong>.'
     }
   ];
   let obIndex = 0;
@@ -351,11 +346,8 @@
   (async function boot() {
     settings = await cue.settingsGet();
     smartBtn.classList.toggle('on', !!settings.smart);
-    showExample();
     syncPlaceholder();
-    const st = await cue.captureState();
-    $('#live-dot').classList.toggle('off', !st.active);
-    $('#stop-btn').classList.toggle('active', st.active);
+    await meetingPanel.sync();
     if (!settings.onboarded) showOnboard();
   })();
 })();

@@ -6,6 +6,7 @@
   "author": "cue",
   "main": "main.js",
   "scripts": {
+    "test": "node --test",
     "start": "electron --disable-gpu .",
     "pack": "node scripts/package-mac.mjs",
     "dist": "node scripts/package-mac.mjs --zip"
@@ -26,6 +27,7 @@
     "electron": "^43.9.0"
   },
   "dependencies": {
+    "katex": "0.19.1",
     "lucide-static": "^0.468.0"
   },
   "engines": {

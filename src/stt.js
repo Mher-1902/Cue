@@ -6,30 +6,51 @@ const { findExecutable } = require('./local-tools');
 const { pcmToWav } = require('./wav');
 
 const MODEL_PATH = process.env.CUE_WHISPER_MODEL || join(homedir(), '.cache', 'whisper.cpp', 'ggml-base.bin');
+const useMetal = process.platform === 'darwin' && process.arch === 'arm64';
 
-async function transcribe(pcm) {
+async function transcribeSegments(pcm) {
   const binary = findExecutable('whisper-cli');
   if (!binary) throw new Error('Install whisper.cpp to transcribe audio locally.');
   try { await access(MODEL_PATH, constants.R_OK); }
   catch { throw new Error(`The local speech model is missing from ${MODEL_PATH}.`); }
 
-  // Keep the GPU available for Ollama. Stream WAV through stdin without saving audio files.
+  // Stream WAV through stdin without saving audio files.
   const directory = await mkdtemp(join(tmpdir(), 'cue-speech-'));
   const output = join(directory, 'transcript');
-  const args = ['-m', MODEL_PATH, '-f', '-', '-otxt', '-of', output, '-l', 'auto', '-np', '-ng', '-t', '2'];
-  try {
-    await new Promise((resolve, reject) => {
-      const child = execFile(binary, args, { timeout: 30000 }, (error) => {
-        if (error) reject(new Error('Local transcription failed.', { cause: error }));
+  const args = ['-m', MODEL_PATH, '-f', '-', '-oj', '-of', output, '-l', 'auto', '-np'];
+  const wav = pcmToWav(pcm);
+  function run(acceleration) {
+    return new Promise((resolve, reject) => {
+      const child = execFile(binary, [...args, ...acceleration], { timeout: 30000 }, (error) => {
+        if (error) reject(error);
         else resolve();
       });
       child.stdin.on('error', () => {}); // execFile reports child failures through its callback.
-      child.stdin.end(pcmToWav(pcm));
+      child.stdin.end(wav);
     });
-    return (await readFile(`${output}.txt`, 'utf8')).trim();
+  }
+  try {
+    const cpu = ['-ng', '-t', '4'];
+    if (useMetal) {
+      try { await run(['-t', '2']); }
+      catch (error) {
+        if (error.killed) throw error;
+        await run(cpu);
+      }
+    } else await run(cpu);
+    const result = JSON.parse(await readFile(`${output}.json`, 'utf8'));
+    return result.transcription.map(({ offsets, text }) => ({
+      start: offsets.from, end: offsets.to, text: text.trim()
+    })).filter(({ text }) => text && !/^[\[(](?:blank[_ ]audio|inaudible|silence|music)[\])]$/i.test(text));
+  } catch (error) {
+    throw new Error('Local transcription failed.', { cause: error });
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
 }
 
-module.exports = { transcribe };
+async function transcribe(pcm) {
+  return (await transcribeSegments(pcm)).map(({ text }) => text).join(' ');
+}
+
+module.exports = { transcribe, transcribeSegments };
